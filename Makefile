@@ -16,7 +16,7 @@ SRCS       := $(wildcard $(SRCDIR)/*.sml $(SRCDIR)/*.sig $(SRCDIR)/*.mlb) \
               $(wildcard $(LIBDIR)/*/*.sml $(LIBDIR)/*/*.sig $(LIBDIR)/*/*.mlb) \
               $(wildcard test/*.sml) examples/scenes.sml $(TEST_MLB)
 
-.PHONY: all test poly test-poly verify-identical all-tests example gallery clean
+.PHONY: all test poly test-poly verify-identical all-tests example gallery clean example-poly
 
 all: $(BIN)/test-mlton
 
@@ -35,6 +35,10 @@ test-poly: $(BIN)/test-poly
 	$(BIN)/test-poly
 
 all-tests: test test-poly verify-identical
+
+# Demos are top-level scripts; run them under Poly/ML via use-loading.
+example-poly:
+	sh tools/polybuild -r examples/sources.mlb
 
 example: $(BIN)/demo
 	mkdir -p assets
