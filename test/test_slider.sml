@@ -37,6 +37,16 @@ struct
            String.concatWith "|" (map eventsStr [e1, e2, e3, e4]));
         checkString "a press elsewhere does not drag" ("", eventsStr e6)
       end;
+      (* a host that sets only mouse_down, without Down and Up *)
+      let
+        val { state = st1, events = e1, ... } = frameOf (200, 80) Ui.init (input [] (80, 13) true) w
+        val { state = st2, events = e2, ... } = frameOf (200, 80) st1 (input [] (153, 13) true) w
+        val { state = st3, events = e3, ... } = frameOf (200, 80) st2 (input [] (153, 13) false) w
+        val { events = e4, ... } = frameOf (200, 80) st3 (input [] (7, 13) true) w
+      in
+        checkString "mouse_down alone drags" ("s:change=50.00|s:change=100.00||s:change=0.00",
+          String.concatWith "|" (map eventsStr [e1, e2, e3, e4]))
+      end;
       let fun at v = Ui.Slider { id = "s", lo = 0.0, hi = 1.0, value = v }
           val nan = 0.0 / 0.0
       in

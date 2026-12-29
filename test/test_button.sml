@@ -43,6 +43,8 @@ struct
       end;
       checkString "release without a reported press still clicks" ("ok:click=",
         eventsStr (#events (frameOf (200, 80) Ui.init (input [up (20, 12)] (20, 12) false) w)));
+      checkString "mouse_down alone shows the button pressed" (csPressed,
+        shot (200, 80) Ui.init (input [] (20, 12) true) w);
       (* two buttons sharing the edge y = 26 *)
       checkString "a shared edge belongs to one button" ("b:click=",
         eventsStr (#events (frameOf (200, 80) Ui.init (click (20, 26))

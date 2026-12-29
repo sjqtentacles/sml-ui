@@ -30,6 +30,8 @@ sig
   (* A click is a press and a release on the same widget, in one frame or in
      several; thread `state` from frame to frame so the press is remembered.  A
      release whose press was never reported counts as a press at that point.
+     While `mouse_down` is true with no press reported, the button counts as
+     pressed at the pointer.
      Clicks, FocusNext and Char take effect in the order of `keys`. *)
 
   (* ---- theme ---- *)

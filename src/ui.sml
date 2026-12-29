@@ -376,7 +376,9 @@ struct
         foldl step { focus = focusOf st, press = #press st, clicks = [], typed = [] } keys
       val clicks = rev clicks
       val pointer = (mouse_x, mouse_y)
-      val held = if mouse_down then press else NONE
+      (* a host may report the button only through `mouse_down`; then every
+         frame is a press at the pointer, and none is remembered *)
+      val held = if mouse_down then SOME (getOpt (press, pointer)) else NONE
       val input : winput =
         { hover = SOME pointer, held = held, clicks = clicks
         , drags = clicks @ (case held of SOME d => [ (d, pointer) ] | NONE => [])
