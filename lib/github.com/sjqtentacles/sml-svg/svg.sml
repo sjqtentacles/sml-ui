@@ -14,6 +14,8 @@ struct
   infixr 6 ^^
   fun a ^^ b = P.concat (a, b)
 
+  exception Invalid of string
+
   type attr = string * string
 
   datatype el =
@@ -29,6 +31,8 @@ struct
   (* ---- numeric formatting (deterministic across compilers) ---- *)
 
   fun fmtReal r =
+    if not (Real.isFinite r) then raise Invalid "number is not finite"
+    else
     let
       (* Fixed precision avoids scientific notation and the GEN-format
          differences between MLton and Poly/ML. Work on the magnitude so the
@@ -58,28 +62,56 @@ struct
 
   (* ---- XML escaping ---- *)
 
+  (* XML 1.0 (2.2) has no way to write control characters other than tab,
+     newline and carriage return, not even as character references. *)
+  fun checkChars s =
+    CharVector.appi
+      (fn (i, c) =>
+         if c < #" " andalso c <> #"\t" andalso c <> #"\n" andalso c <> #"\r"
+         then raise Invalid ("control character " ^ Int.toString (Char.ord c)
+                             ^ " at offset " ^ Int.toString i)
+         else ())
+      s
+
   fun escapeText s =
-    String.translate
+    (checkChars s; String.translate
       (fn #"&" => "&amp;"
         | #"<" => "&lt;"
         | #">" => "&gt;"
         | c => String.str c)
-      s
+      s)
 
   fun escapeAttr s =
-    String.translate
+    (checkChars s; String.translate
       (fn #"&" => "&amp;"
         | #"<" => "&lt;"
         | #">" => "&gt;"
         | #"\"" => "&quot;"
         | c => String.str c)
-      s
+      s)
 
   (* ---- attribute rendering ---- *)
 
   fun numAttr (name, v) = " " ^ name ^ "=\"" ^ fmtReal v ^ "\""
   fun strAttr (name, v) = " " ^ name ^ "=\"" ^ escapeAttr v ^ "\""
-  fun attrList attrs = String.concat (List.map strAttr attrs)
+
+  (* The ASCII part of XML's Name production. *)
+  fun isName s =
+    let fun isStart c = Char.isAlpha c orelse c = #"_" orelse c = #":"
+        fun isRest c = isStart c orelse Char.isDigit c orelse c = #"-" orelse c = #"."
+    in s <> "" andalso isStart (String.sub (s, 0)) andalso CharVector.all isRest s end
+
+  (* The free-form attributes of an element that already has those in [taken]. *)
+  fun attrList taken attrs =
+    let
+      fun check ((name, _), seen) =
+        if not (isName name) then
+          raise Invalid ("bad attribute name: " ^ String.toString name)
+        else if List.exists (fn n => n = name) seen then
+          raise Invalid ("repeated attribute: " ^ name)
+        else name :: seen
+      val _ = List.foldl check taken attrs
+    in String.concat (List.map strAttr attrs) end
 
   (* ---- per-element document ---- *)
 
@@ -88,19 +120,19 @@ struct
         Rect { x, y, width, height, attrs } =>
           P.text ("<rect" ^ numAttr ("x", x) ^ numAttr ("y", y)
                   ^ numAttr ("width", width) ^ numAttr ("height", height)
-                  ^ attrList attrs ^ "/>")
+                  ^ attrList ["x", "y", "width", "height"] attrs ^ "/>")
       | Circle { cx, cy, r, attrs } =>
           P.text ("<circle" ^ numAttr ("cx", cx) ^ numAttr ("cy", cy)
-                  ^ numAttr ("r", r) ^ attrList attrs ^ "/>")
+                  ^ numAttr ("r", r) ^ attrList ["cx", "cy", "r"] attrs ^ "/>")
       | Line { x1, y1, x2, y2, attrs } =>
           P.text ("<line" ^ numAttr ("x1", x1) ^ numAttr ("y1", y1)
                   ^ numAttr ("x2", x2) ^ numAttr ("y2", y2)
-                  ^ attrList attrs ^ "/>")
+                  ^ attrList ["x1", "y1", "x2", "y2"] attrs ^ "/>")
       | Path d =>
           P.text ("<path d=\"" ^ escapeAttr d ^ "\"/>")
       | Text { x, y, text, attrs } =>
           P.text ("<text" ^ numAttr ("x", x) ^ numAttr ("y", y)
-                  ^ attrList attrs ^ ">" ^ escapeText text ^ "</text>")
+                  ^ attrList ["x", "y"] attrs ^ ">" ^ escapeText text ^ "</text>")
       | Group [] => P.text "<g></g>"
       | Group els =>
           P.text "<g>"
@@ -115,6 +147,8 @@ struct
   (* ---- document ---- *)
 
   fun toString { width, height, els } =
+    if width < 0 orelse height < 0 then raise Invalid "negative document size"
+    else
     let
       val w = Int.toString width
       val h = Int.toString height
