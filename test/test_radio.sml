@@ -20,8 +20,8 @@ struct
       val { events = evHdr, ... } = frameOf (200, 140) Ui.init (click (20, 12)) (grp 0)
     in
       section "radio";
-      checkString "radio sel0 golden" ("8E3461D5", cs0);
-      checkString "radio sel1 golden" ("2747A595", cs1);
+      checkString "radio sel0 golden" ("1550E734", cs0);
+      checkString "radio sel1 golden" ("E194798C", cs1);
       checkBool   "sel1 differs from sel0" (true, cs0 <> cs1);
       checkString "click option1 selects 1" ("col:select=1", eventsStr ev1);
       checkString "click option0 selects 0" ("col:select=0", eventsStr ev0);

@@ -18,6 +18,6 @@ struct
     let val cs = shot (240, 160) Ui.init noInput w
     in
       section "panel";
-      checkString "mixed panel golden" ("4F06FE81", cs)
+      checkString "mixed panel golden" ("E69261D9", cs)
     end
 end

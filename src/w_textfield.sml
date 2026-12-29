@@ -4,12 +4,14 @@
    Reference implementation for the per-widget leaf-module contract:
 
      measure : Prim.config -> ARGS -> Prim.size
-     view    : Prim.config * Prim.state * Prim.frameinput * Prim.rect -> ARGS
+     view    : Prim.config * Prim.state * Prim.winput * Prim.rect -> ARGS
                -> Prim.viewout
 
    A leaf never recurses into other widgets; it only draws itself within the
-   rect the engine assigns and reports any events/state it produced.  Focus
-   cycling (FocusNext) is the engine's job, not ours. *)
+   rect the engine assigns and reports any events/state it produced.  Focus is
+   the engine's job, not ours: it applies clicks, FocusNext and typed characters
+   in order before any field is viewed, so `st` holds the final focus and
+   `#typed input` the text that belongs to each field. *)
 
 structure WTextField =
 struct
@@ -17,34 +19,26 @@ struct
       : Prim.size =
     { w = 180.0, h = Prim.rowH cfg }
 
-  fun view (cfg : Prim.config, st : Prim.state, input : Prim.frameinput, rc : Prim.rect)
+  fun view (cfg : Prim.config, st : Prim.state, input : Prim.winput, rc : Prim.rect)
            ({ id, value } : { id : string, value : string }) : Prim.viewout =
     let
       val theme = #theme cfg
-      val sc = Prim.scaleOf cfg
       fun eff s = case Prim.textOf s id of SOME t => t | NONE => value
 
-      (* 1. focus on click + initialize buffer *)
+      (* 1. a click initializes the buffer *)
       val st2 =
-        if Prim.clicked input rc then
-          let val st1 = Prim.setFocus st (SOME id)
-          in case Prim.textOf st1 id of SOME _ => st1 | NONE => Prim.setText st1 id value end
+        if Prim.clicked input rc andalso not (Option.isSome (Prim.textOf st id))
+        then Prim.setText st id value
         else st
 
-      (* 2. focus flag from st2 *)
-      val focused2 = Prim.focusOf st2 = SOME id
-
-      (* 3. append typed characters when focused *)
+      (* 2. append the characters typed into this field *)
       val (st3, events) =
-        if focused2 then
-          let val typed = Prim.typedChars input
-          in if typed <> "" then
-               let val newText = eff st2 ^ typed
-               in (Prim.setText st2 id newText,
-                   [ { id = id, kind = "input", value = newText } ]) end
-             else (st2, [])
-          end
-        else (st2, [])
+        case Prim.assoc (#typed input, id) of
+          SOME typed =>
+            let val newText = eff st2 ^ typed
+            in (Prim.setText st2 id newText,
+                [ { id = id, kind = "input", value = newText } ]) end
+        | NONE => (st2, [])
 
       (* render with FINAL text + focus from st3 *)
       val txt = eff st3
@@ -56,14 +50,16 @@ struct
       val body = Prim.textIn (cfg, rc, #pad theme, txt, #fg theme)
       val caretCmds =
         if focused then
-          let val caretX = #x rc + #pad theme + Prim.textW sc txt
+          let val caretX = #x rc + #pad theme + Prim.textW cfg txt
               val caret = { x = caretX
-                          , y = #y rc + (#h rc - Prim.textH sc) / 2.0
-                          , w = 2.0, h = Prim.textH sc }
+                          , y = #y rc + (#h rc - Prim.textH cfg) / 2.0
+                          , w = 2.0, h = Prim.textH cfg }
           in [ Prim.fillRect (caret, #fg theme) ] end
         else []
     in
-      { cmds = [ face, border, body ] @ caretCmds
+      (* text longer than the box is cut at its edge; the border goes on top *)
+      { cmds = [ face, Canvas2d.Save, Prim.clipRect rc, body ] @ caretCmds
+               @ [ Canvas2d.Restore ] @ border
       , events = events
       , state = st3 }
     end
