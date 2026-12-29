@@ -51,6 +51,7 @@ sig
   val hsep : doc list -> doc
 
   (* `pretty w d` renders `d` as a string, trying to keep lines within `w`
-     columns. *)
+     columns. Each UTF-8 code point in a `text` counts as one column (combining
+     marks and double-width characters are not treated specially). *)
   val pretty : int -> doc -> string
 end

@@ -25,7 +25,15 @@
    blank. Text is positioned through the current transform's translation; glyph
    cells are axis-aligned. Alpha is honored exactly in `toSvg`; the raster
    backend writes shape colors opaquely (a documented v1 simplification), and
-   `Clip` is applied by `FillRect`/`Text` (path clipping is image-bounds only). *)
+   `Clip` is applied by `FillRect`/`Text` (path clipping is image-bounds only).
+
+   Paths: each `MoveTo` starts a sub-path; `Close` ends it, strokes its closing
+   segment, and leaves the current point at its start. `Fill` closes every
+   sub-path and is even-odd over all of them in both backends; `toImage` paints
+   the pixels whose centre is inside. A `Stroke` width is in user units: the
+   current transform scales it (by the square root of its determinant). A `Text`
+   scale below 1 counts as 1. Both backends raise `Image.Image` on a negative
+   width or height. *)
 
 signature CANVAS2D =
 sig

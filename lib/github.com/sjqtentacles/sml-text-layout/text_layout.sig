@@ -7,17 +7,25 @@
 
    The unit of layout is the GRAPHEME CLUSTER (UAX #29), so a base character
    plus its combining marks stay together and occupy a single cell.  A cluster's
-   display width in CELLS is the sum of `Unicode.width` over its codepoints
-   (combining marks add 0, East-Asian wide characters count as 2); its width in
+   display width in CELLS is the largest `Unicode.width` among its codepoints
+   (combining marks are 0, East-Asian wide characters and emoji 2), so an emoji
+   joined by ZWJ or a Hangul syllable written as jamo is 2 cells.  A flag (two
+   regional indicators) and a symbol followed by U+FE0F are 2 cells as well.
+   Control characters other than tab are 0.  The width in
    PIXELS is that cell count times the font's monospace cell advance.  Because
    the model is integer cell/pixel arithmetic over a bitmap font, every result
    is exact and byte-identical under MLton and Poly/ML.
 
-   Wrapping is greedy: text is first split on hard newlines ('\n'); each
+   Invalid UTF-8 never raises: each byte that is not part of a valid sequence is
+   measured, and returned in `ch`, as U+FFFD (1 cell).
+
+   Wrapping is greedy: text is first split on hard newlines ("\n" or "\r\n"); each
    resulting paragraph is then packed word-by-word into `maxWidth` pixels,
    breaking at inter-word spaces.  A run of spaces between two words is a single
    break opportunity (its spaces are emitted as glyphs only when the words stay
-   on the same line, and dropped at a wrap boundary).  A single word wider than
+   on the same line, and dropped at a wrap boundary).  Spaces at the start of
+   a paragraph (indentation) and at its end are kept as glyphs as far as they fit
+   in `maxWidth`; the rest are dropped.  A single word wider than
    `maxWidth` is force-broken between grapheme clusters.
 
    Scope (deterministic by construction): bitmap monospace measurement only - no
@@ -45,13 +53,14 @@ sig
      pixels back to columns. *)
   val cellWidth : font -> int
 
-  (* Unicode-aware pixel width of a single grapheme cluster (UTF-8): its summed
-     `Unicode.width` cells times `cellWidth`.  Unknown/empty input is 0. *)
+  (* Unicode-aware pixel width of a single grapheme cluster (UTF-8): its cells
+     (see above) times `cellWidth`.  Empty input is 0; a string of several
+     clusters gives the sum of their widths. *)
   val graphemeWidth : font -> string -> int
 
   (* Measure a (possibly multi-line) string at scale 1: `width` is the widest
      line's pixel width and `height` is `Font.height` times the number of lines
-     (lines are split on '\n').  The empty string measures (0, 0). *)
+     (lines are split on "\n" or "\r\n").  The empty string measures (0, 0). *)
   val measure : font -> string -> int * int
 
   (* Greedy word-wrap into `maxWidth` pixels.  `lineHeight` defaults to

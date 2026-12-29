@@ -36,6 +36,10 @@ struct
   fun apply (m : xform) (x, y) =
     (#a m * x + #c m * y + #e m, #b m * x + #d m * y + #f m)
 
+  (* the factor by which a transform scales a stroke width: exact for uniform
+     scales, the geometric mean of the two axes otherwise *)
+  fun widthScale (m : xform) = Math.sqrt (Real.abs (#a m * #d m - #b m * #c m))
+
   fun axisAligned (m : xform) = Real.== (#b m, 0.0) andalso Real.== (#c m, 0.0)
 
   (* ---- path + command datatypes ---- *)
@@ -64,8 +68,13 @@ struct
   (* Round-half-up via floor: unlike Real.round (whose round-to-even tie rule
      can differ across compilers on exact .5 coordinates from bezier
      flattening), floor (x + 0.5) is computed identically on MLton and Poly/ML,
-     keeping rasterized pixels byte-identical. *)
-  fun iround r = Real.floor (r + 0.5)
+     keeping rasterized pixels byte-identical. Saturates far outside any image
+     (2^29) so that no coordinate overflows MLton's 32-bit int. *)
+  val farOut = 536870912
+  fun iround r =
+    if r >= Real.fromInt farOut then farOut
+    else if r <= Real.fromInt (~farOut) then ~farOut
+    else Real.floor (r + 0.5)
 
   fun toRgba8 (col : color) : Image.rgba8 =
     let
@@ -97,22 +106,40 @@ struct
       in ( u*u*u*x0 + 3.0*u*u*t*c1x + 3.0*u*t*t*c2x + t*t*t*ex
          , u*u*u*y0 + 3.0*u*u*t*c1y + 3.0*u*t*t*c2y + t*t*t*ey ) end)
 
-  (* Flatten a path to a list of device-space (transformed) points. *)
-  fun flatten (xf : xform) segs =
+  type subpath = { pts : (real * real) list, closed : bool }
+
+  (* Flatten a path to its sub-paths, as device-space (transformed) points.
+     `MoveTo` starts a sub-path; `Close` ends one and moves the current point
+     back to its start, where a segment that follows without a `MoveTo` begins
+     the next. A path that does not open with `MoveTo` starts at the first point
+     it draws to. *)
+  fun flatten (xf : xform) segs : subpath list =
     let
-      fun tp p = apply xf p
-      fun go _ acc [] = List.rev acc
-        | go cur acc (s :: rest) =
-            (case s of
-                 MoveTo p => go p (tp p :: acc) rest
-               | LineTo p => go p (tp p :: acc) rest
-               | QuadTo (c, e) =>
-                   go e (List.revAppend (List.map tp (quadPts (cur, c, e)), acc)) rest
-               | CubicTo (c1, c2, e) =>
-                   go e (List.revAppend (List.map tp (cubicPts (cur, c1, c2, e)), acc)) rest
-               | Close => go cur acc rest)
+      (* cur: current point; start: where the current sub-path began, NONE
+         before any point; acc: its device points so far, reversed *)
+      fun flush (closed, [], subs) = subs
+        | flush (closed, acc, subs) = { pts = List.rev acc, closed = closed } :: subs
+      fun go (_, _, acc, subs) [] = List.rev (flush (false, acc, subs))
+        | go (cur, start, acc, subs) (s :: rest) =
+            let
+              fun draw (new, e) =
+                let
+                  val acc' = case (acc, start) of
+                                 ([], SOME p) => [apply xf p]
+                               | _ => acc
+                  val start' = case start of NONE => SOME (hd new) | _ => start
+                in go (e, start', List.revAppend (List.map (apply xf) new, acc'), subs) rest end
+            in
+              case s of
+                  MoveTo p => go (p, SOME p, [apply xf p], flush (false, acc, subs)) rest
+                | LineTo p => draw ([p], p)
+                | QuadTo (c, e) => draw (quadPts (cur, c, e), e)
+                | CubicTo (c1, c2, e) => draw (cubicPts (cur, c1, c2, e), e)
+                | Close =>
+                    go (Option.getOpt (start, cur), start, [], flush (true, acc, subs)) rest
+            end
     in
-      go (0.0, 0.0) [] segs
+      go ((0.0, 0.0), NONE, [], []) segs
     end
 
   (* ---- clip rect: inclusive int bounds ---- *)
@@ -225,38 +252,160 @@ struct
                  | NONE => loop img (cx + 6 * sc, cy) cs)
     in loop img (ox, oy) (String.explode text) end
 
-  fun fillPathRaster img (xf : xform) path col8 =
+  (* Run `draw` with a span painter over a mutable copy of the image. A span is
+     pixels l..r of row y, which must lie inside the image. *)
+  fun paint ({ width, height, data } : Image.image) ({ r, g, b, a } : Image.rgba8) draw =
     let
-      val pts = List.map (fn (x, y) => (iround x, iround y)) (flatten xf path)
+      val arr = Word8Array.tabulate (Word8Vector.length data,
+                                     fn i => Word8Vector.sub (data, i))
+      fun span (l, rt, y) =
+        if l > rt then ()
+        else
+          let val off = 4 * (y * width + l)
+          in
+            Word8Array.update (arr, off, r);
+            Word8Array.update (arr, off + 1, g);
+            Word8Array.update (arr, off + 2, b);
+            Word8Array.update (arr, off + 3, a);
+            span (l + 1, rt, y)
+          end
+      val () = draw span
+    in { width = width, height = height, data = Word8Array.vector arr } : Image.image end
+
+  (* Even-odd fill of closed polygons in device space, restricted to `clip`
+     (which lies inside the image). A pixel is painted when its centre is
+     inside, a centre on the left or top edge counting as outside and one on
+     the right or bottom edge as inside; for an axis-aligned rectangle that is
+     exactly what FillRect paints. Only rows and columns of `clip` are visited,
+     and coordinates stay real until clamped to it. *)
+  fun fillPolys img (clip : bounds) polys col8 =
+    let
+      (* i with lo <= i <= hi: the pixel edge nearest r, clamped *)
+      fun edgeIn (lo, hi) r =
+        if r <= Real.fromInt lo then lo
+        else if r >= Real.fromInt hi then hi
+        else iround r
+      (* non-horizontal edges, upper end first *)
+      fun edge ((x0, y0), (x1, y1)) : (real * real * real * real) list =
+        if y0 < y1 then [(x0, y0, x1, y1)]
+        else if y1 < y0 then [(x1, y1, x0, y0)]
+        else []
+      fun edges [] = []
+        | edges (first :: rest) =
+            let
+              fun go (p, []) = edge (p, first)
+                | go (p, q :: qs) = edge (p, q) @ go (q, qs)
+            in go (first, rest) end
+      val es = List.concat (List.map edges polys)
+      fun insert (x : real, []) = [x]
+        | insert (x, y :: ys) = if x <= y then x :: y :: ys else y :: insert (x, ys)
+      fun crossings yc =
+        List.foldl
+          (fn ((x0, y0, x1, y1), acc) =>
+             if y0 < yc andalso yc <= y1
+             then insert (x0 + (yc - y0) * (x1 - x0) / (y1 - y0), acc)
+             else acc)
+          [] es
+      val cols = (#x0 clip, #x1 clip + 1)
+      val rows = (#y0 clip, #y1 clip + 1)
     in
-      case pts of
-          [a, b, c] => Raster.fillTriangle img (a, b, c) col8
-        | _ => Raster.fillPolygon img pts col8
+      if null es orelse #x1 clip < #x0 clip orelse #y1 clip < #y0 clip then img
+      else
+        let
+          val top = edgeIn rows (List.foldl (fn ((_, y, _, _), m) => minR (y, m)) (#2 (hd es)) es)
+          val bot = edgeIn rows (List.foldl (fn ((_, _, _, y), m) => maxR (y, m)) (#4 (hd es)) es)
+        in
+          if top >= bot then img
+          else paint img col8 (fn span =>
+            let
+              fun spans (y, a :: b :: more) =
+                    (span (edgeIn cols a, edgeIn cols b - 1, y); spans (y, more))
+                | spans _ = ()
+              fun scan y =
+                if y >= bot then ()
+                else (spans (y, crossings (Real.fromInt y + 0.5)); scan (y + 1))
+            in scan top end)
+        end
+    end
+
+  fun fillPathRaster img (xf : xform) clip path col8 =
+    fillPolys img clip (List.map #pts (flatten xf path)) col8
+
+  (* The part of a segment within the box, or NONE. It is cut along one axis,
+     then the other. A cut end lies exactly on the box edge and is measured from
+     the nearer end point, so a level or upright line stays in place however
+     long it is. *)
+  fun clipSegment (lx, ly, hx, hy) (p, q) =
+    let
+      (* keep the part whose first coordinate is in lo..hi *)
+      fun cut (lo, hi) (a as (a0, a1), b as (b0, b1)) =
+        if maxR (a0, b0) < lo orelse minR (a0, b0) > hi then NONE
+        else
+          let
+            fun at c =
+              let val (n0, n1) = if Real.abs (c - a0) <= Real.abs (c - b0) then a else b
+              in (c, n1 + (c - n0) / (b0 - a0) * (b1 - a1)) end
+            fun fit (e as (c, _)) = if c < lo then at lo else if c > hi then at hi else e
+          in SOME (fit a, fit b) end
+      fun swap (x : real, y : real) = (y, x)
+    in
+      case cut (lx, hx) (p, q) of
+          NONE => NONE
+        | SOME (p, q) =>
+            Option.map (fn (p, q) => (swap p, swap q)) (cut (ly, hy) (swap p, swap q))
     end
 
   fun strokePathRaster img (xf : xform) path col8 width =
     let
-      val pts = List.map (fn (x, y) => (iround x, iround y)) (flatten xf path)
-      val w = maxI (1, iround width)
-      val hw = (w - 1) div 2
-      fun seg img ((x0, y0), (x1, y1)) =
-        if w <= 1 then Raster.line img { x0 = x0, y0 = y0, x1 = x1, y1 = y1 } col8
-        else
-          let
-            fun dxLoop (dx, img) =
-              if dx > hw then img
+      val { width = iw, height = ih, ... } = img
+      (* Bresenham lines stamped with a w x w square: from the pixel w div 2 up
+         and left of the line to the one (w - 1) div 2 down and right. *)
+      (* 1E~9: a rotation scales by 1 only up to rounding, which must not turn
+         a width of 2.5 into 2 *)
+      val w = maxI (1, minI (134217728, iround (width * widthScale xf + 1E~9)))
+      val lead = w div 2
+      val trail = (w - 1) div 2
+      (* Segments are cut to a box well outside the image, so that a line costs
+         no more for running far off it. Cutting can move the line by a pixel,
+         which only those reaching past the box see. *)
+      val margin = Real.fromInt (w + 4096)
+      val box = (~margin, ~margin, Real.fromInt iw + margin, Real.fromInt ih + margin)
+      fun stamp span (x, y) =
+        let
+          val l = maxI (0, x - lead) and r = minI (iw - 1, x + trail)
+          val bot = minI (ih - 1, y + trail)
+          fun rows j = if j > bot then () else (span (l, r, j); rows (j + 1))
+        in rows (maxI (0, y - lead)) end
+      fun line span ((x0, y0), (x1, y1)) =
+        let
+          val dx = abs (x1 - x0) and dy = abs (y1 - y0)
+          val sx = if x0 < x1 then 1 else ~1
+          val sy = if y0 < y1 then 1 else ~1
+          fun loop (x, y, err) =
+            ( stamp span (x, y)
+            ; if x = x1 andalso y = y1 then ()
               else
                 let
-                  fun dyLoop (dy, img) =
-                    if dy > hw then img
-                    else dyLoop (dy + 1,
-                      Raster.line img
-                        { x0 = x0 + dx, y0 = y0 + dy, x1 = x1 + dx, y1 = y1 + dy } col8)
-                in dxLoop (dx + 1, dyLoop (~hw, img)) end
-          in dxLoop (~hw, img) end
-      fun walk img (a :: b :: rest) = walk (seg img (a, b)) (b :: rest)
-        | walk img _ = img
-    in walk img pts end
+                  val e2 = 2 * err
+                  val (x', err1) = if e2 > ~dy then (x + sx, err - dy) else (x, err)
+                  val (y', err2) = if e2 < dx then (y + sy, err1 + dx) else (y, err1)
+                in loop (x', y', err2) end )
+        in loop (x0, y0, dx - dy) end
+      fun pixel (x, y) = (iround x, iround y)
+      fun seg span s =
+        case clipSegment box s of
+            NONE => ()
+          | SOME (p, q) => line span (pixel p, pixel q)
+      fun walk span (a :: (rest as b :: _)) = (seg span (a, b); walk span rest)
+        | walk _ _ = ()
+      fun subpath span ({ pts, closed } : subpath) =
+        ( walk span pts
+        ; case pts of
+              first :: _ :: _ => if closed then seg span (List.last pts, first) else ()
+            | _ => () )                       (* a lone point draws no segment *)
+    in
+      paint img col8 (fn span => List.app (subpath span) (flatten xf path))
+    end
 
   fun fillRectRaster img (xf : xform) clip (r : rect) col8 =
     if axisAligned xf then
@@ -265,10 +414,9 @@ struct
     else
       let
         val { x, y, w, h } = r
-        val pts = List.map (fn (px, py) => let val (a, b) = apply xf (px, py)
-                                           in (iround a, iround b) end)
+        val pts = List.map (apply xf)
                     [ (x, y), (x + w, y), (x + w, y + h), (x, y + h) ]
-      in Raster.fillPolygon img pts col8 end
+      in fillPolys img clip [pts] col8 end
 
   fun toImage { width, height, background } scene =
     let
@@ -285,7 +433,7 @@ struct
           | Transform t => (img, compose (xf, t), clip, stk)
           | Clip r => (img, xf, intersectB (clip, rectBounds xf r), stk)
           | FillRect (r, col) => (fillRectRaster img xf clip r (toRgba8 col), xf, clip, stk)
-          | Fill { path, color } => (fillPathRaster img xf path (toRgba8 color), xf, clip, stk)
+          | Fill { path, color } => (fillPathRaster img xf full path (toRgba8 color), xf, clip, stk)
           | Stroke { path, color, width } =>
               (strokePathRaster img xf path (toRgba8 color) width, xf, clip, stk)
           | Text t => (textRaster img clip xf t, xf, clip, stk)
@@ -321,13 +469,17 @@ struct
         "<path d=\"" ^ pathD true pts ^ "\" fill=\"" ^ Color.toHex col ^ "\"/>"
       end
 
+  fun pathsD closes subs = String.concatWith " " (List.map (fn s => pathD (closes s) (#pts s)) subs)
+
+  (* the raster fill is even-odd; SVG's default rule is not *)
   fun fillSvg (xf : xform) path col =
-    "<path d=\"" ^ pathD true (flatten xf path) ^ "\" fill=\"" ^ Color.toHex col ^ "\"/>"
+    "<path d=\"" ^ pathsD (fn _ : subpath => true) (flatten xf path)
+    ^ "\" fill=\"" ^ Color.toHex col ^ "\" fill-rule=\"evenodd\"/>"
 
   fun strokeSvg (xf : xform) path col width =
-    "<path d=\"" ^ pathD false (flatten xf path)
+    "<path d=\"" ^ pathsD #closed (flatten xf path)
     ^ "\" fill=\"none\" stroke=\"" ^ Color.toHex col
-    ^ "\" stroke-width=\"" ^ fmtReal width ^ "\"/>"
+    ^ "\" stroke-width=\"" ^ fmtReal (width * widthScale xf) ^ "\"/>"
 
   fun textSvg (xf : xform) { x, y, text, color, scale } =
     let
@@ -337,12 +489,15 @@ struct
           (fn #"&" => "&amp;" | #"<" => "&lt;" | #">" => "&gt;" | c => String.str c) s
     in
       "<text x=\"" ^ fmtReal ox ^ "\" y=\"" ^ fmtReal oy
-      ^ "\" font-family=\"monospace\" font-size=\"" ^ Int.toString (7 * scale)
+      ^ "\" font-family=\"monospace\" font-size=\"" ^ Int.toString (7 * maxI (1, scale))
       ^ "\" fill=\"" ^ Color.toHex color ^ "\">" ^ esc text ^ "</text>"
     end
 
   fun toSvg { width, height } scene =
     let
+      (* as toImage does *)
+      val () = if width < 0 orelse height < 0
+               then raise Image.Image "negative dimension" else ()
       fun step (cmd, (xf, stk, acc)) =
         case cmd of
             Save => (xf, xf :: stk, acc)
