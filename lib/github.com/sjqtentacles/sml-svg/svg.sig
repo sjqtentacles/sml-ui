@@ -19,6 +19,9 @@
 
 signature SVG =
 sig
+  (* Raised, with the reason, for input that has no valid SVG rendering. *)
+  exception Invalid of string
+
   (* An XML attribute as a (name, value) pair. The value is escaped on render. *)
   type attr = string * string
 
@@ -34,11 +37,16 @@ sig
 
   (* Render a complete `<svg>` document (with xmlns/width/height/viewBox) for a
      canvas of the given pixel size and element list. The result is
-     pretty-printed and has no trailing newline. *)
+     pretty-printed and has no trailing newline. Raises [Invalid] on a negative
+     size, a non-finite coordinate, a control character that XML 1.0 forbids
+     (in text, path data or an attribute value), an attribute name that is not
+     ASCII letters, digits and `_ - . :` starting with a letter, `_` or `:`, or
+     a name given twice on one element, geometry included. *)
   val toString : { width : int, height : int, els : el list } -> string
 
   (* Deterministic real formatting: fixed-precision, trailing zeros trimmed but
      always keeping a decimal point, with a leading "-" for negatives. E.g.
-     `10.0 -> "10.0"`, `3.14 -> "3.14"`, `~2.5 -> "-2.5"`, `0.0 -> "0.0"`. *)
+     `10.0 -> "10.0"`, `3.14 -> "3.14"`, `~2.5 -> "-2.5"`, `0.0 -> "0.0"`.
+     Raises [Invalid] on an infinity or NaN. *)
   val fmtReal : real -> string
 end
