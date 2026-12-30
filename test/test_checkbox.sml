@@ -17,8 +17,8 @@ struct
       val { events = evOut, ... } = frameOf (200, 80) Ui.init (click (150, 70)) (box false)
     in
       section "checkbox";
-      checkString "checkbox off golden" ("C5641525", csOff);
-      checkString "checkbox on golden"  ("FE82BE81", csOn);
+      checkString "checkbox off golden" ("F1061434", csOff);
+      checkString "checkbox on golden"  ("52F802F0", csOn);
       checkBool   "on differs from off" (true, csOff <> csOn);
       checkString "click toggles on"  ("c1:toggle=true",  eventsStr evToggleOn);
       checkString "click toggles off" ("c1:toggle=false", eventsStr evToggleOff);

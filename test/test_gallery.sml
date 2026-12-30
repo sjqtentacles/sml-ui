@@ -30,11 +30,11 @@ struct
     in
       section "gallery";
       checkBool   "menu scene actually opens FILE" (true, Ui.menuOf stMenu = SOME "FILE");
-      checkString "widget_buttons golden"  ("E384D2F5", csButtons);
-      checkString "widget_inputs golden"   ("BF0D75C1", csInputs);
-      checkString "widget_dropdown golden" ("9A7FEFD8", csDropdown);
-      checkString "widget_tabs golden"     ("C4BBB92F", csTabs);
-      checkString "widget_menu golden"     ("CBE97CA3", csMenu);
-      checkString "widget_scroll golden"   ("82D6EABF", csScroll)
+      checkString "widget_buttons golden"  ("F61DFAD4", csButtons);
+      checkString "widget_inputs golden"   ("8021494C", csInputs);
+      checkString "widget_dropdown golden" ("58347F65", csDropdown);
+      checkString "widget_tabs golden"     ("84991D50", csTabs);
+      checkString "widget_menu golden"     ("9AB69A03", csMenu);
+      checkString "widget_scroll golden"   ("6022AF37", csScroll)
     end
 end

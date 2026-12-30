@@ -2,8 +2,8 @@
 
    All arithmetic is in integer pixels over a bitmap font, so output is exact
    and byte-identical across MLton and Poly/ML.  A grapheme cluster's pixel
-   width is its summed Unicode display-width (cells) times the font's monospace
-   cell advance. *)
+   width is its Unicode display-width (cells) times the font's monospace cell
+   advance. *)
 
 structure TextLayout :> TEXT_LAYOUT =
 struct
@@ -14,23 +14,83 @@ struct
 
   fun cellWidth font = Font.advance font #" "
 
-  (* Display width of a grapheme cluster in cells (sum of Unicode.width over its
-     codepoints); malformed bytes contribute nothing. *)
-  fun cells g =
-    let val cps = Unicode.decodeUtf8 g handle _ => []
-    in List.foldl (fn (cp, a) => a + Unicode.width cp) 0 cps end
+  (* Replace every byte that is not part of a valid UTF-8 sequence by U+FFFD, so
+     that segmentation cannot raise.  Valid text is returned unchanged. *)
+  fun sanitize s =
+    let
+      val n = size s
+      fun valid t = (ignore (Unicode.decodeUtf8 t); true)
+                    handle Unicode.Malformed _ => false
+      fun seqLen c =
+        let val b = Char.ord c
+        in if b < 0x80 then 1 else if b < 0xC0 then 0 else if b < 0xE0 then 2
+           else if b < 0xF0 then 3 else if b < 0xF8 then 4 else 0
+        end
+      fun go (i, acc) =
+        if i >= n then String.concat (rev acc)
+        else
+          let val k = seqLen (String.sub (s, i))
+          in
+            if k > 0 andalso i + k <= n andalso valid (String.substring (s, i, k))
+            then go (i + k, String.substring (s, i, k) :: acc)
+            else go (i + 1, "\239\191\189" :: acc)
+          end
+    in
+      if valid s then s else go (0, [])
+    end
 
-  fun graphemeWidth font g = cells g * cellWidth font
+  fun clusters s = Unicode.graphemes (sanitize s)
+
+  (* C0 and C1 controls take no cell; a tab still counts as one. *)
+  fun codepointCells cp =
+    if (cp < 0x20 andalso cp <> 0x09) orelse (cp >= 0x7F andalso cp <= 0x9F)
+    then 0
+    else Unicode.width cp
+
+  fun isRegional cp = cp >= 0x1F1E6 andalso cp <= 0x1F1FF
+
+  (* codepoints that U+FE0F can turn into a (2-cell) emoji: # * 0-9, (c), (r)
+     and the symbols from U+203C on *)
+  fun isEmojiBase cp =
+    cp = 0x23 orelse cp = 0x2A orelse (cp >= 0x30 andalso cp <= 0x39)
+    orelse cp = 0xA9 orelse cp = 0xAE orelse cp >= 0x203C
+
+  (* Display width in cells of one (valid) grapheme cluster.  The cluster is
+     drawn as one unit, so it is as wide as its widest codepoint; a flag (pair of
+     regional indicators) and an emoji-presentation sequence are 2 cells. *)
+  fun cells g =
+    let
+      val cps = Unicode.decodeUtf8 g
+      val widest = List.foldl (fn (cp, a) => Int.max (a, codepointCells cp)) 0 cps
+      val flag = length (List.filter isRegional cps) >= 2
+      val emoji = case cps of
+                    base :: 0xFE0F :: _ => isEmojiBase base andalso widest > 0
+                  | _ => false
+    in if flag orelse emoji then 2 else widest end
+
+  fun clusterWidth font g = cells g * cellWidth font
 
   (* Width of one (newline-free) text line in pixels. *)
   fun textWidth font s =
-    List.foldl (fn (g, a) => a + graphemeWidth font g) 0 (Unicode.graphemes s)
+    List.foldl (fn (g, a) => a + clusterWidth font g) 0 (clusters s)
+
+  val graphemeWidth = textWidth
+
+  (* Split at hard line breaks: "\n" or "\r\n". *)
+  fun paragraphs s =
+    let
+      fun dropCR ln =
+        if String.isSuffix "\r" ln then String.substring (ln, 0, size ln - 1) else ln
+      fun go [] = []
+        | go [last] = [last]               (* no "\n" follows the last one *)
+        | go (ln :: rest) = dropCR ln :: go rest
+    in go (String.fields (fn c => c = #"\n") s) end
 
   fun measure font s =
     if s = "" then (0, 0)
     else
       let
-        val ls = String.fields (fn c => c = #"\n") s
+        val ls = paragraphs s
         val w = List.foldl (fn (ln, a) => Int.max (a, textWidth font ln)) 0 ls
         val h = Font.height font * length ls
       in (w, h) end
@@ -45,7 +105,7 @@ struct
 
   fun tokenize font s =
     let
-      val gs = map (fn g => (g, graphemeWidth font g)) (Unicode.graphemes s)
+      val gs = map (fn g => (g, clusterWidth font g)) (clusters s)
       (* group consecutive clusters of the same space-ness *)
       fun group [] = []
         | group ((g, w) :: rest) =
@@ -84,12 +144,24 @@ struct
             then forceBreak (finish (lines, cur, curX), [], 0) ((ch, w) :: rest)
             else forceBreak (lines, cur @ [{ ch = ch, x = curX, y = 0, w = w }], curX + w) rest
 
-      (* Walk tokens.  `sep` is the pending separator spaces (emitted only if the
-         next word stays on this line; dropped at a wrap boundary). *)
-      fun go (lines, cur, curX, _) [] = rev (finish (lines, cur, curX))
+      (* Append as many of `spaces` as fit on the current line. *)
+      fun emitFitting (cur, curX) [] = (cur, curX)
+        | emitFitting (cur, curX) ((ch, w) :: rest) =
+            if curX + w > maxWidth then (cur, curX)
+            else emitFitting (emit (cur, curX) [(ch, w)]) rest
+
+      (* Walk tokens.  `sep` is the pending separator spaces (emitted if the next
+         word stays on this line or the paragraph ends; dropped at a wrap
+         boundary). *)
+      fun go (lines, cur, curX, sep) [] =
+            let val (cur', curX') = emitFitting (cur, curX) sep
+            in rev (finish (lines, cur', curX')) end
         | go (lines, cur, curX, _) (Sp run :: rest) =
-            (* Leading spaces on an empty line are dropped. *)
-            if cur = [] then go (lines, cur, curX, []) rest
+            (* A line is only empty at the start of the paragraph: these spaces
+               are its indentation. *)
+            if cur = [] then
+              let val (cur', curX') = emitFitting (cur, curX) run
+              in go (lines, cur', curX', []) rest end
             else go (lines, cur, curX, run) rest
         | go (lines, cur, curX, sep) (Wd word :: rest) =
             let val ww = runWidth word in
@@ -128,7 +200,7 @@ struct
     else
       let
         val lh = case lineHeight of SOME n => n | NONE => Font.height font
-        val paras = String.fields (fn c => c = #"\n") s
+        val paras = paragraphs s
         val rawLines = List.concat (map (fn p => layoutPara maxWidth (tokenize font p)) paras)
         (* assign y per line and to each glyph *)
         fun place i ({ width, glyphs, ... } : line) =

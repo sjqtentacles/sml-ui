@@ -72,6 +72,40 @@ struct
     let val { state, image, events } = Ui.render (config (w, h)) st input widget
     in { state = state, events = events, digest = digest image } end
 
+  (* one frame from a list of raw inputs, the pointer ending at (xi, yi) *)
+  fun input keys (xi, yi) down =
+    { mouse_x = real xi, mouse_y = real yi, mouse_down = down, keys = keys } : Ui.frameinput
+  fun down (xi, yi) = Ui.Mouse (Ui.Down (real xi, real yi))
+  fun up (xi, yi) = Ui.Mouse (Ui.Up (real xi, real yi))
+  fun column children = Ui.Panel { dir = Layout.Column, gap = 6.0, children = children }
+
+  (* red channel of the pixels at the given points *)
+  fun reds (w, h) st widget pts =
+    let val { image, ... } = Ui.render (config (w, h)) st noInput widget
+    in String.concatWith " " (map (fn p => Word8.toString (#r (Image.getPixel image p))) pts) end
+  (* how many pixels of the area differ from the background *)
+  fun inked (w, h) st widget (x0, y0, x1, y1) =
+    let
+      val { image, ... } = Ui.render (config (w, h)) st noInput widget
+      val bg = #r (Image.getPixel (#image (Ui.render (config (1, 1)) Ui.init noInput
+                                             (column []))) (0, 0))
+      fun go (x, y, n) =
+        if y >= y1 then n
+        else if x >= x1 then go (x0, y + 1, n)
+        else go (x + 1, y, if #r (Image.getPixel image (x, y)) = bg then n else n + 1)
+    in go (x0, y0, 0) end
+
+  (* the texts of a frame in drawing order, each with its y *)
+  fun textsOf (w, h) st widget =
+    String.concatWith " " (List.mapPartial
+      (fn Canvas2d.Text { text, y, ... } => SOME (text ^ "@" ^ Int.toString (Real.floor y))
+        | _ => NONE)
+      (#scene (Ui.frame (config (w, h)) st noInput widget)))
+  fun focusName st = case Ui.focusOf st of SOME f => f | NONE => "<none>"
+  (* a frame that must not raise *)
+  fun renders (w, h) st widget =
+    (shot (w, h) st noInput widget; "ok") handle e => exnName e
+
   fun eventStr ({ id, kind, value } : Ui.event) = id ^ ":" ^ kind ^ "=" ^ value
   fun eventsStr es = String.concatWith ";" (map eventStr es)
 end

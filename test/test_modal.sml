@@ -28,11 +28,29 @@ struct
       val { events = evLive, ... }    = frameOf (240, 180) Ui.init (click (10, 12)) (behind false)
     in
       section "modal";
-      checkString "modal closed golden" ("9FB949D1", csClosed);
-      checkString "modal open golden"   ("E0F133B3", csOpen);
+      checkString "modal closed golden" ("6CF46278", csClosed);
+      checkString "modal open golden"   ("E7B971CE", csOpen);
       checkBool   "open differs from closed" (true, csClosed <> csOpen);
       checkString "close button fires close" ("m:close=", eventsStr evClose);
       checkInt    "open modal traps base clicks" (0, length evTrapped);
-      checkString "closed modal lets base click through" ("bg:click=", eventsStr evLive)
+      checkString "closed modal lets base click through" ("bg:click=", eventsStr evLive);
+
+      let
+        fun drop open_ = Ui.Dropdown { id = "d", options = ["A"], selected = ~1, open_ = open_ }
+        fun box (id, title, child) = Ui.Modal { id = id, title = title, open_ = true, child = child }
+        val under = column [ modal true, drop true ]
+        val inside = box ("m", "T", column [ drop true, Ui.Button { id = "ok", label = "OK" } ])
+        val stacked = column [ box ("m1", "ONE", Ui.Button { id = "b1", label = "OK" })
+                             , box ("m2", "TWO", Ui.Button { id = "b2", label = "OK" }) ]
+        fun clickAt p widget = eventsStr (#events (frameOf (240, 180) Ui.init (click p) widget))
+      in
+        (* the option row "A" comes before the dialog, so the backdrop hides it *)
+        checkString "popup under an open modal is drawn below it"
+          ("@70 V@70 A@96 HELLO@46 X@46 BODY@80 OK@112", textsOf (240, 180) Ui.init under);
+        (* the window is 160 x 94 at (40, 43); its content starts at (48, 77), so the
+           option row is at y 103 to 129 and the button at y 109 *)
+        checkString "popup inside a modal covers its button" ("d:select=0", clickAt (60, 115) inside);
+        checkString "only the modal on top takes clicks" ("b2:click=", clickAt (60, 100) stacked)
+      end
     end
 end

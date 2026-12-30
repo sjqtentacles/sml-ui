@@ -94,6 +94,12 @@ val { state = state', events, image } = Ui.render cfg Ui.init input tree
 
 `Ui.frame` returns a `Canvas2d.scene` instead of an image if you want to drive a
 different backend (e.g. SVG); `Ui.render` is the convenience headless rasterizer.
+`UiRaster.toImage` turns such a scene into an image with the config's font.
+
+A click is a press and a release on the same widget, possibly in different
+frames, so pass each frame's `state` to the next one. Text is measured and drawn
+one byte at a time in `config.font`; characters outside the font show its default
+glyph.
 
 ### Determinism
 

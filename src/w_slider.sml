@@ -3,12 +3,13 @@
    Follows the per-widget leaf-module contract:
 
      measure : Prim.config -> ARGS -> Prim.size
-     view    : Prim.config * Prim.state * Prim.frameinput * Prim.rect -> ARGS
+     view    : Prim.config * Prim.state * Prim.winput * Prim.rect -> ARGS
                -> Prim.viewout
 
-   It renders the INCOMING `value` and, when pressed/dragged/clicked inside its
-   rect, fires a "change" event with the value implied by the pointer's x. The
-   thumb is not moved this frame and retained state is left unchanged. *)
+   It renders the INCOMING `value` and, from a press inside its rect until the
+   release, fires a "change" event with the value implied by the pointer's x,
+   also while the pointer is outside the rect. The thumb is not moved this
+   frame and retained state is left unchanged. *)
 
 structure WSlider =
 struct
@@ -16,12 +17,11 @@ struct
               (_ : { id : string, lo : real, hi : real, value : real }) : Prim.size =
     { w = 160.0, h = Prim.rowH cfg }
 
-  fun view (cfg : Prim.config, st : Prim.state, input : Prim.frameinput, rc : Prim.rect)
+  fun view (cfg : Prim.config, st : Prim.state, input : Prim.winput, rc : Prim.rect)
            ({ id, lo, hi, value } : { id : string, lo : real, hi : real, value : real })
            : Prim.viewout =
     let
-      val sc = Prim.scaleOf cfg
-      val thumbR = Prim.textH sc / 2.0
+      val thumbR = Prim.textH cfg / 2.0
       val trackX = #x rc + thumbR
       val trackW0 = #w rc - 2.0 * thumbR
       val trackW = if trackW0 <= 0.0 then 1.0 else trackW0
@@ -38,15 +38,15 @@ struct
       val cmds =
         [ Prim.fillRect (track, Prim.gray 0.70)
         , Prim.fillRect (fill, #accent (#theme cfg))
-        , Prim.fillRect (thumb, Prim.gray 0.95)
-        , Prim.strokeRect (thumb, Prim.gray 0.40, 1.0) ]
-      val active = Prim.pressedVis input rc orelse Prim.clicked input rc
+        , Prim.fillRect (thumb, Prim.gray 0.95) ]
+        @ Prim.strokeRect (thumb, Prim.gray 0.40, 1.0)
       val events =
-        if active then
-          let
-            val newFrac = Prim.clampr (0.0, 1.0) ((#mouse_x input - trackX) / trackW)
-            val newVal = lo + newFrac * (hi - lo)
-          in [ { id = id, kind = "change", value = Prim.fmtReal newVal } ] end
-        else []
+        case Prim.dragged input rc of
+          SOME (mx, _) =>
+            let
+              val newFrac = Prim.clampr (0.0, 1.0) ((mx - trackX) / trackW)
+              val newVal = lo + newFrac * (hi - lo)
+            in [ { id = id, kind = "change", value = Prim.fmtReal newVal } ] end
+        | NONE => []
     in { cmds = cmds, events = events, state = st } end
 end

@@ -101,23 +101,46 @@ struct
             (case #basis (unbox c) of
                  SOME v => v
                | NONE => if isRow then #w (#min (unbox c)) else #h (#min (unbox c)))
+          fun minOf c = if isRow then #w (#min (unbox c)) else #h (#min (unbox c))
           fun growOf c = #grow (unbox c)
           fun naturalCross c =
             if isRow then #h (#min (unbox c)) else #w (#min (unbox c))
 
           val totalGap = #gap b * real (n - 1)
-          val sumBaseOuter =
-            List.foldl (fn (c, acc) => acc + baseOf c + mMargin c) 0.0 kids
-          val free = mainSize - sumBaseOuter - totalGap
           val totalGrow = List.foldl (fn (c, acc) => acc + growOf c) 0.0 kids
 
-          fun mainOf c =
-            baseOf c
-            + (if totalGrow > 0.0 andalso free > 0.0
-               then free * growOf c / totalGrow else 0.0)
+          (* Resolve main sizes. A child whose size comes out below its `min` is
+             frozen at `min` and the free space is shared again among the rest,
+             so siblings are placed after its real extent. Each round freezes
+             at least one more child, so this terminates. Takes and returns
+             (child, frozen size or NONE) / (child, main size) pairs. *)
+          fun resolve items =
+            let
+              fun sizeOr (c, NONE) = baseOf c
+                | sizeOr (_, SOME m) = m
+              fun growing (c, NONE) = growOf c
+                | growing (_, SOME _) = 0.0
+              val sumBaseOuter =
+                List.foldl (fn (it as (c, _), acc) => acc + sizeOr it + mMargin c)
+                           0.0 items
+              val free = mainSize - sumBaseOuter - totalGap
+              val sumGrow = List.foldl (fn (it, acc) => acc + growing it) 0.0 items
+              fun target it =
+                sizeOr it
+                + (if sumGrow > 0.0 andalso free > 0.0
+                   then free * growing it / sumGrow else 0.0)
+              fun tooSmall (it as (c, NONE)) = target it < minOf c
+                | tooSmall (_, SOME _) = false
+            in
+              if List.exists tooSmall items then
+                resolve (List.map (fn it as (c, _) =>
+                           if tooSmall it then (c, SOME (minOf c)) else it) items)
+              else List.map (fn it as (c, _) => (c, target it)) items
+            end
+          val sized = resolve (List.map (fn c => (c, NONE)) kids)
 
           val consumed =
-            List.foldl (fn (c, acc) => acc + mainOf c + mMargin c) 0.0 kids
+            List.foldl (fn ((c, ms), acc) => acc + ms + mMargin c) 0.0 sized
             + totalGap
           val leftover = maxr (0.0, mainSize - consumed)
 
@@ -135,9 +158,8 @@ struct
                      in (u / 2.0, #gap b + u) end)
 
           fun place _ [] = []
-            | place cursor (c :: cs) =
+            | place cursor ((c, ms) :: cs) =
                 let
-                  val ms = mainOf c
                   val outerMain = ms + mMargin c
                   val (outerCross, crossOff) =
                     (case #align b of
@@ -161,7 +183,7 @@ struct
                   sub @ place (cursor + outerMain + between) cs
                 end
         in
-          place lead kids
+          place lead sized
         end
     end
 

@@ -48,9 +48,17 @@ struct
 
   fun spaces n = CharVector.tabulate (Int.max (n, 0), fn _ => #" ")
 
+  (* Columns taken by a text: its UTF-8 code points, i.e. every byte that is
+     not a 10xxxxxx continuation byte. For ASCII this is String.size. *)
+  fun columns s =
+    CharVector.foldl
+      (fn (c, n) => if c >= #"\128" andalso c < #"\192" then n else n + 1) 0 s
+
   (* Does the content at the front of the work list fit in `w` columns, i.e.
      up to (and not past) the next line break it produces? In `Flat` mode a
-     `HardLine` cannot fit, which forces its enclosing group to break. *)
+     `HardLine` cannot fit, which forces its enclosing group to break. A
+     nested group keeps the mode of its context: inside the group being decided
+     that is `Flat`, but a group after it may still break on its own. *)
   fun fits w worklist =
     w >= 0 andalso
     (case worklist of
@@ -58,7 +66,7 @@ struct
        | (i, m, d) :: rest =>
            (case d of
                 Nil => fits w rest
-              | Text s => fits (w - String.size s) rest
+              | Text s => fits (w - columns s) rest
               | Line =>
                   (case m of Flat => fits (w - 1) rest | Break => true)
               | SoftLine =>
@@ -67,26 +75,28 @@ struct
                   (case m of Flat => false | Break => true)
               | Cat (x, y) => fits w ((i, m, x) :: (i, m, y) :: rest)
               | Nest (j, x) => fits w ((i + j, m, x) :: rest)
-              | Group x => fits w ((i, Flat, x) :: rest)))
+              | Group x => fits w ((i, m, x) :: rest)))
 
   fun pretty width doc =
     let
-      fun go (_, []) = []
+      (* A negative net indent emits no spaces, so the column is then 0. *)
+      fun newline (i, rest) = ("\n" ^ spaces i) :: go (Int.max (i, 0), rest)
+      and go (_, []) = []
         | go (k, (i, m, d) :: rest) =
             (case d of
                  Nil => go (k, rest)
-               | Text s => s :: go (k + String.size s, rest)
+               | Text s => s :: go (k + columns s, rest)
                | Cat (x, y) => go (k, (i, m, x) :: (i, m, y) :: rest)
                | Nest (j, x) => go (k, (i + j, m, x) :: rest)
                | Line =>
                    (case m of
                         Flat => " " :: go (k + 1, rest)
-                      | Break => ("\n" ^ spaces i) :: go (i, rest))
+                      | Break => newline (i, rest))
                | SoftLine =>
                    (case m of
                         Flat => go (k, rest)
-                      | Break => ("\n" ^ spaces i) :: go (i, rest))
-               | HardLine => ("\n" ^ spaces i) :: go (i, rest)
+                      | Break => newline (i, rest))
+               | HardLine => newline (i, rest)
                | Group x =>
                    if fits (width - k) ((i, Flat, x) :: rest)
                    then go (k, (i, Flat, x) :: rest)

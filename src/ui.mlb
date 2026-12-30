@@ -49,6 +49,7 @@ $(SML_LIB)/basis/basis.mlb
 (* ---- the toolkit ---- *)
 ui.sig
 ui_prim.sml
+ui_raster.sml
 w_label.sml
 w_button.sml
 w_checkbox.sml

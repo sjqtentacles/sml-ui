@@ -5,8 +5,8 @@
    toolkit lays it out (via `sml-layout` for panels), folds a pure input-event
    model into retained state (focus, text buffers, scroll offsets, open menu),
    emits a list of `event`s, and produces either a `Canvas2d.scene` (the
-   backend-agnostic draw model) or a rendered `Image.image` (text drawn with the
-   vendored `sml-font`, shapes via the `sml-raster` primitives).
+   backend-agnostic draw model) or a rendered `Image.image` (drawn by `UiRaster`,
+   with text in the config's `sml-font` font).
 
    Everything is pure and DETERMINISTIC: there is no OS, clock, or RNG; the host
    feeds mouse/keyboard as `frameinput`.  Rendered images are byte-identical
@@ -27,6 +27,12 @@ sig
   type frameinput =
     { mouse_x : real, mouse_y : real, mouse_down : bool, keys : input list }
   val noInput : frameinput
+  (* A click is a press and a release on the same widget, in one frame or in
+     several; thread `state` from frame to frame so the press is remembered.  A
+     release whose press was never reported counts as a press at that point.
+     While `mouse_down` is true with no press reported, the button counts as
+     pressed at the pointer.
+     Clicks, FocusNext and Char take effect in the order of `keys`. *)
 
   (* ---- theme ---- *)
   type theme = { bg : color, fg : color, accent : color, pad : real, scale : int }
@@ -71,8 +77,9 @@ sig
   val frame : config -> state -> frameinput -> widget
               -> { state : state, events : event list, scene : Canvas2d.scene }
 
-  (* Convenience headless backend: render a frame straight to an Image (text via
-     sml-font, shapes via sml-raster, in z-order). *)
+  (* Convenience headless backend: render a frame straight to an Image, with text
+     in the config's font.  `UiRaster.toImage` does the same for a scene from
+     `frame`; `Canvas2d.toImage` would use its own upper-case-only font. *)
   val render : config -> state -> frameinput -> widget
                -> { state : state, image : Image.image, events : event list }
 end

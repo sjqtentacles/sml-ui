@@ -73,11 +73,14 @@ struct
          else ())
       s
 
+  (* A reader turns a literal CR into LF, and a literal tab, LF or CR in an
+     attribute value into a space; character references are left alone. *)
   fun escapeText s =
     (checkChars s; String.translate
       (fn #"&" => "&amp;"
         | #"<" => "&lt;"
         | #">" => "&gt;"
+        | #"\r" => "&#13;"
         | c => String.str c)
       s)
 
@@ -87,6 +90,9 @@ struct
         | #"<" => "&lt;"
         | #">" => "&gt;"
         | #"\"" => "&quot;"
+        | #"\t" => "&#9;"
+        | #"\n" => "&#10;"
+        | #"\r" => "&#13;"
         | c => String.str c)
       s)
 
