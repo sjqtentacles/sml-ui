@@ -4,3 +4,5 @@ $(SML_LIB)/basis/basis.mlb
 
 layout.sig
 layout.sml
+flex.sig
+flex.sml
